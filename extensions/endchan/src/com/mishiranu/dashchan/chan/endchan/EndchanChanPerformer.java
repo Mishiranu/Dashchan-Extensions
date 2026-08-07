@@ -134,51 +134,76 @@ public class EndchanChanPerformer extends ChanPerformer {
 	}
 
 	private static final String REQUIRE_REPORT = "report";
+	private static final String CAPTCHA_DIV_MARKER = "<div id=\"captchaDiv\">";
+
+	private void ensureCaptchaPolicy(String boardName, HttpRequest.Preset preset)
+			throws HttpException, InvalidResponseException {
+		EndchanChanConfiguration configuration = EndchanChanConfiguration.get(this);
+		if (configuration.hasCaptchaPolicy(boardName)) {
+			return;
+		}
+		EndchanChanLocator locator = EndchanChanLocator.get(this);
+		Uri uri = locator.buildPath(boardName, "1.json");
+		try {
+			JSONObject jsonObject = new JSONObject(new HttpRequest(uri, preset).perform().readString());
+			configuration.updateFromThreadsJson(boardName, jsonObject, false);
+		} catch (JSONException e) {
+			throw new InvalidResponseException(e);
+		}
+	}
+
+	private boolean needCaptchaForPost(ReadCaptchaData data) throws HttpException, InvalidResponseException {
+		if (REQUIRE_REPORT.equals(data.requirement)) {
+			return true;
+		}
+		ensureCaptchaPolicy(data.boardName, data);
+		EndchanChanConfiguration configuration = EndchanChanConfiguration.get(this);
+		boolean reply = data.threadNumber != null;
+		if (configuration.hasCaptchaPolicy(data.boardName)) {
+			return configuration.isCaptchaRequired(data.boardName, reply);
+		}
+		// Fallback when board JSON did not expose captcha fields: scrape HTML like before
+		// for new threads; for replies assume captcha is required.
+		if (reply) {
+			return true;
+		}
+		EndchanChanLocator locator = EndchanChanLocator.get(this);
+		Uri uri = locator.createBoardUri(data.boardName, 0);
+		String responseText = new HttpRequest(uri, data).perform().readString();
+		return responseText.contains(CAPTCHA_DIV_MARKER);
+	}
 
 	@Override
 	public ReadCaptchaResult onReadCaptcha(ReadCaptchaData data) throws HttpException, InvalidResponseException {
-		boolean needCaptcha = false;
-		if (REQUIRE_REPORT.equals(data.requirement)) {
-			needCaptcha = true;
-		} else if (data.threadNumber == null) {
-			EndchanChanLocator locator = EndchanChanLocator.get(this);
-			Uri uri = locator.createBoardUri(data.boardName, 0);
-			String responseText = new HttpRequest(uri, data).perform().readString();
-			if (responseText.contains("<div id=\"captchaDiv\">")) {
-				needCaptcha = true;
-			}
-		}
-
-		if (needCaptcha) {
-			EndchanChanLocator locator = EndchanChanLocator.get(this);
-			Uri uri = locator.buildPath("captcha.js");
-			HttpResponse response = new HttpRequest(uri, data).perform();
-			Bitmap image = response.readBitmap();
-			String captchaId = response.getCookieValue("captchaid");
-			if (image == null || captchaId == null) {
-				throw new InvalidResponseException();
-			}
-
-			int[] pixels = new int[image.getWidth() * image.getHeight()];
-			image.getPixels(pixels, 0, image.getWidth(), 0, 0, image.getWidth(), image.getHeight());
-			for (int i = 0; i < pixels.length; i++) {
-				pixels[i] = (0xff - Math.max(Color.red(pixels[i]), Color.blue(pixels[i]))) << 24;
-			}
-			Bitmap newImage = Bitmap.createBitmap(pixels, image.getWidth(), image.getHeight(), Bitmap.Config.ARGB_8888);
-			image.recycle();
-			image = CommonUtils.trimBitmap(newImage, 0x00000000);
-			if (image == null) {
-				image = newImage;
-			} else if (image != newImage) {
-				newImage.recycle();
-			}
-
-			CaptchaData captchaData = new CaptchaData();
-			captchaData.put(CaptchaData.CHALLENGE, captchaId);
-			return new ReadCaptchaResult(CaptchaState.CAPTCHA, captchaData).setImage(image);
-		} else {
+		if (!needCaptchaForPost(data)) {
 			return new ReadCaptchaResult(CaptchaState.SKIP, null);
 		}
+		EndchanChanLocator locator = EndchanChanLocator.get(this);
+		Uri uri = locator.buildQuery("captcha.js", "boardUri", data.boardName);
+		HttpResponse response = new HttpRequest(uri, data).perform();
+		Bitmap image = response.readBitmap();
+		String captchaId = response.getCookieValue("captchaid");
+		if (image == null || captchaId == null) {
+			throw new InvalidResponseException();
+		}
+
+		int[] pixels = new int[image.getWidth() * image.getHeight()];
+		image.getPixels(pixels, 0, image.getWidth(), 0, 0, image.getWidth(), image.getHeight());
+		for (int i = 0; i < pixels.length; i++) {
+			pixels[i] = (0xff - Math.max(Color.red(pixels[i]), Color.blue(pixels[i]))) << 24;
+		}
+		Bitmap newImage = Bitmap.createBitmap(pixels, image.getWidth(), image.getHeight(), Bitmap.Config.ARGB_8888);
+		image.recycle();
+		image = CommonUtils.trimBitmap(newImage, 0x00000000);
+		if (image == null) {
+			image = newImage;
+		} else if (image != newImage) {
+			newImage.recycle();
+		}
+
+		CaptchaData captchaData = new CaptchaData();
+		captchaData.put(CaptchaData.CHALLENGE, captchaId);
+		return new ReadCaptchaResult(CaptchaState.CAPTCHA, captchaData).setImage(image);
 	}
 
 	private String trimPassword(String password) {
@@ -305,7 +330,8 @@ public class EndchanChanPerformer extends ChanPerformer {
 		}
 		String errorMessage = jsonObject.optString("data");
 		int errorType = 0;
-		if (errorMessage.contains("Wrong captcha") || errorMessage.contains("Expired captcha")) {
+		if (errorMessage.contains("Wrong captcha") || errorMessage.contains("Expired captcha")
+				|| errorMessage.contains("id length problem")) {
 			errorType = ApiException.SEND_ERROR_CAPTCHA;
 		} else if (errorMessage.contains("Flood detected")) {
 			errorType = ApiException.SEND_ERROR_TOO_FAST;

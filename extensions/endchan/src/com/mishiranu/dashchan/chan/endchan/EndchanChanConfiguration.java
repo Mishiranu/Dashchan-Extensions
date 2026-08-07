@@ -13,6 +13,9 @@ public class EndchanChanConfiguration extends ChanConfiguration {
 	private static final String KEY_FLAGS_ENABLED = "flags_enabled";
 	private static final String KEY_DELETE_ENABLED = "delete_enabled";
 	private static final String KEY_CODE_ENABLED = "code_enabled";
+	private static final String KEY_CAPTCHA_MODE = "captcha_mode";
+	private static final String KEY_GLOBAL_CAPTCHA = "global_captcha";
+	private static final String KEY_CAPTCHA_KNOWN = "captcha_known";
 
 	public EndchanChanConfiguration() {
 		request(OPTION_READ_USER_BOARDS);
@@ -95,6 +98,31 @@ public class EndchanChanConfiguration extends ChanConfiguration {
 		return false;
 	}
 
+	/**
+	 * LynxChan captchaMode: 0 = none, 1 = new threads only, 2 = threads and replies.
+	 * globalCaptcha / forceCaptcha requires captcha for every post.
+	 */
+	public boolean isCaptchaRequired(String boardName, boolean reply) {
+		if (!get(boardName, KEY_CAPTCHA_KNOWN, false)) {
+			return false;
+		}
+		if (get(boardName, KEY_GLOBAL_CAPTCHA, false)) {
+			return true;
+		}
+		int captchaMode = get(boardName, KEY_CAPTCHA_MODE, 0);
+		if (captchaMode < 1) {
+			return false;
+		}
+		if (captchaMode < 2 && reply) {
+			return false;
+		}
+		return true;
+	}
+
+	public boolean hasCaptchaPolicy(String boardName) {
+		return get(boardName, KEY_CAPTCHA_KNOWN, false);
+	}
+
 	public void updateFromThreadsJson(String boardName, JSONObject jsonObject, boolean updateTitle) {
 		if (updateTitle) {
 			try {
@@ -140,5 +168,10 @@ public class EndchanChanConfiguration extends ChanConfiguration {
 		set(boardName, KEY_FLAGS_ENABLED, flagsEnabled);
 		set(boardName, KEY_DELETE_ENABLED, deleteEnabled);
 		set(boardName, KEY_CODE_ENABLED, codeEnabled);
+		if (jsonObject.has("captchaMode") || jsonObject.has("globalCaptcha")) {
+			set(boardName, KEY_CAPTCHA_MODE, jsonObject.optInt("captchaMode", 0));
+			set(boardName, KEY_GLOBAL_CAPTCHA, jsonObject.optBoolean("globalCaptcha", false));
+			set(boardName, KEY_CAPTCHA_KNOWN, true);
+		}
 	}
 }
